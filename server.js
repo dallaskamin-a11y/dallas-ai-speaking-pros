@@ -12,10 +12,34 @@ const PORT = process.env.PORT || 3000;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+app.set("trust proxy", 1);
 app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
-// Health check
+const tokenRequests = new Map();
+const WINDOW_MS = 10 * 60 * 1000;
+const MAX_REQUESTS = 5;
+
+function tokenRateLimit(req, res, next) {
+  const ip = req.ip;
+  const now = Date.now();
+  let record = tokenRequests.get(ip);
+
+  if (!record || now - record.start > WINDOW_MS) {
+    record = { start: now, count: 0 };
+  }
+
+  if (record.count >= MAX_REQUESTS) {
+    return res.status(429).json({
+      error: "Too many requests. Please try again later."
+    });
+  }
+
+  record.count++;
+  tokenRequests.set(ip, record);
+  next();
+}
+
 app.get("/api/health", (req, res) => {
   res.json({
     status: "ok",
@@ -24,13 +48,12 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// Create a temporary OpenAI Realtime token
-app.get("/api/token", async (req, res) => {
+app.get("/api/token", tokenRateLimit, async (req, res) => {
   res.set("Cache-Control", "no-store");
 
   if (!process.env.OPENAI_API_KEY) {
     return res.status(500).json({
-      error: "OpenAI API key is not configured."
+      error: "API key is not configured."
     });
   }
 
@@ -40,29 +63,29 @@ app.get("/api/token", async (req, res) => {
       {
         method: "POST",
         headers: {
-          "Authorization": `Bearer ${process.env.OPENAI_API_KEY}`,
+          Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
           "Content-Type": "application/json"
         },
         body: JSON.stringify({
+          expires_after: {
+            anchor: "created_at",
+            seconds: 600
+          },
           session: {
             type: "realtime",
             model: "gpt-realtime-2.1",
             instructions: `
 You are Emma, a patient and friendly American English teacher.
 
-Your job is to help the student improve spoken English.
-
-Speak naturally with an American accent.
+Speak with a natural American accent.
 Use clear, moderately slow English.
-Adapt your vocabulary and speaking speed to the student.
-Encourage the student and never make them feel embarrassed.
+Adapt your language to the student's level.
+Encourage the student.
 
-Correct important grammar and pronunciation mistakes gently.
-When useful, explain corrections in simple Chinese.
-Ask one question at a time and keep the conversation natural.
-
-The student's goal is to become confident in everyday
-and business English conversations.
+Correct important grammar mistakes gently.
+Explain difficult expressions in simple Chinese when useful.
+Ask one question at a time.
+Help the student become confident in everyday and business English.
 `,
             audio: {
               output: {
@@ -70,7 +93,8 @@ and business English conversations.
               },
               input: {
                 transcription: {
-                  model: "gpt-live-transcribe"
+                  model: "gpt-live-transcribe",
+                  language: "en"
                 },
                 turn_detection: {
                   type: "semantic_vad"
@@ -85,24 +109,22 @@ and business English conversations.
     const data = await response.json();
 
     if (!response.ok) {
-      console.error("OpenAI API error:", data);
+      console.error("OpenAI error:", data);
       return res.status(response.status).json({
-        error: "Unable to create an AI session."
+        error: "Unable to create AI session."
       });
     }
 
     res.json(data);
 
   } catch (error) {
-    console.error("Token creation error:", error);
+    console.error("Token error:", error);
     res.status(500).json({
-      error: "Server error while creating AI session."
+      error: "Server error."
     });
   }
 });
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(
-    `Dallas AI Speaking Pro running on port ${PORT}`
-  );
+  console.log(`Dallas AI Speaking Pro running on port ${PORT}`);
 });
